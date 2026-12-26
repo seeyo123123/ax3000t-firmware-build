@@ -1,0 +1,100 @@
+name: Build AX3000T firmware
+
+on:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 350
+    steps:
+      - name: Free disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h
+
+      - name: Install build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ack antlr3 asciidoc autoconf automake autopoint binutils bison build-essential \
+            bzip2 ccache clang cmake cpio curl device-tree-compiler ecj fastjar flex gawk gettext gcc-multilib \
+            g++-multilib git gnutls-dev gperf haveged help2man intltool java-propose-classpath libelf-dev \
+            libglib2.0-dev libgmp3-dev libltdl-dev libmpc-dev libmpfr-dev libncurses-dev libpython3-dev \
+            libreadline-dev libssl-dev libtool libyaml-dev libz-dev lld llvm lrzsz mkisofs msmtp nano \
+            ninja-build p7zip p7zip-full patch pkgconf python3 python3-pip python3-ply python3-docutils \
+            python3-pyelftools qemu-utils re2c rsync scons squashfs-tools subversion swig texinfo uglifyjs \
+            upx-ucl unzip vim wget xmlto xxd zlib1g-dev zstd
+
+      - name: Clone source
+        run: |
+          git clone --depth 1 -b openwrt-24.10-6.6 https://github.com/padavanonly/immortalwrt-mt798x-mtwifi.git openwrt
+          cd openwrt && git log -1 --format='source commit %H %cs'
+
+      - name: Add PassWall feeds
+        working-directory: openwrt
+        run: |
+          sed -i '1i src-git passwall_packages https://github.com/Openwrt-Passwall/openwrt-passwall-packages.git;main\nsrc-git passwall_luci https://github.com/Openwrt-Passwall/openwrt-passwall.git;main' feeds.conf.default
+          head -5 feeds.conf.default
+          ./scripts/feeds update -a
+          ./scripts/feeds install -a
+
+      - name: Configure
+        working-directory: openwrt
+        run: |
+          cp defconfig/mt7981-ax3000.config .config
+          sed -i '/^CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_/d; /^CONFIG_TARGET_DEVICE_PACKAGES_mediatek_filogic_DEVICE_/d' .config
+          cat >> .config <<'EOF'
+          CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y
+          CONFIG_PACKAGE_luci=y
+          CONFIG_PACKAGE_luci-ssl=y
+          CONFIG_PACKAGE_luci-i18n-base-zh-cn=y
+          CONFIG_PACKAGE_luci-app-passwall=y
+          CONFIG_PACKAGE_luci-i18n-passwall-zh-cn=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_SingBox=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Xray=y
+          CONFIG_PACKAGE_luci-app-passwall_INCLUDE_Hysteria=y
+          CONFIG_PACKAGE_luci-app-adblock-fast=y
+          CONFIG_PACKAGE_luci-i18n-adblock-fast-zh-cn=y
+          EOF
+          make defconfig
+          echo '=== verify selected ==='
+          grep -E 'DEVICE_xiaomi_mi-router-ax3000t|PACKAGE_luci-app-passwall=|PACKAGE_luci-app-adblock-fast=|PACKAGE_luci-i18n-base-zh-cn=|PACKAGE_sing-box=|PACKAGE_xray-core=|PACKAGE_hysteria=' .config
+          grep -q 'CONFIG_TARGET_DEVICE_mediatek_filogic_DEVICE_xiaomi_mi-router-ax3000t-mtkuboot=y' .config
+          grep -q 'CONFIG_PACKAGE_luci-app-passwall=y' .config
+          grep -q 'CONFIG_PACKAGE_luci-app-adblock-fast=y' .config
+          grep -q 'CONFIG_PACKAGE_luci-i18n-base-zh-cn=y' .config
+
+      - name: Download sources
+        working-directory: openwrt
+        run: make download -j8
+
+      - name: Build
+        working-directory: openwrt
+        run: make -j$(nproc) || make -j1 V=s
+
+      - name: Collect artifacts
+        run: |
+          mkdir -p out
+          find openwrt/bin/targets -name '*ax3000t-mtkuboot*' -exec cp -v {} out/ \;
+          cp openwrt/.config out/build.config
+          cd out && sha256sum * > sha256sums.txt && cat sha256sums.txt && ls -lh
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ax3000t-firmware
+          path: out/
+
+      - name: Publish release
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: build-${{ github.run_number }}
+          name: AX3000T ImmortalWrt 24.10 build ${{ github.run_number }}
+          body: |
+            Xiaomi AX3000T (AN8855) MTK U-Boot 112m layout.
+            PassWall + adblock-fast + zh-cn. Default LAN 192.168.6.1, root, no password.
+          files: out/*
