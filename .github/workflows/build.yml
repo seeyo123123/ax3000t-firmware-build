@@ -31,6 +31,9 @@ jobs:
           head -5 feeds.conf.default
           ./scripts/feeds update -a
           ./scripts/feeds install -a
+          # xray-core 25.5.16 needs go>=1.24, 24.10 ships 1.23.12; allow auto toolchain download
+          sed -i 's/GOTOOLCHAIN=local/GOTOOLCHAIN=auto/' feeds/packages/lang/golang/golang-package.mk
+          grep -n GOTOOLCHAIN feeds/packages/lang/golang/golang-package.mk
       - name: Configure
         working-directory: openwrt
         run: |
